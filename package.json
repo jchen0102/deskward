@@ -1,0 +1,53 @@
+{
+  "name": "deskward",
+  "version": "0.1.0",
+  "private": false,
+  "type": "module",
+  "description": "A local-first macOS desk radar and daemon for every coding agent: what is running, what waits on you, what finished.",
+  "keywords": [
+    "desk",
+    "local-first",
+    "coding-agents",
+    "observability",
+    "workbench",
+    "privacy"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "deskward": "./bin/deskward.mjs"
+  },
+  "files": [
+    "bin",
+    "lib",
+    "helper",
+    "web",
+    "assets",
+    "README.md",
+    "README.zh-CN.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "exports": {
+    ".": "./lib/engine.js",
+    "./server": "./lib/server.js",
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "start": "node bin/deskward.mjs start",
+    "status": "node bin/deskward.mjs status",
+    "test": "node test/probe.mjs",
+    "preflight": "node scripts/check-syntax.mjs && node scripts/check-swift.mjs && node test/probe.mjs",
+    "assets": "node scripts/make-assets.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jchen0102/deskward.git"
+  },
+  "bugs": {
+    "url": "https://github.com/jchen0102/deskward/issues"
+  },
+  "homepage": "https://github.com/jchen0102/deskward#readme"
+}

@@ -1,0 +1,33 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    name: preflight (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Toolchain
+        run: |
+          node --version
+          swiftc --version
+          sqlite3 --version
+      - name: Preflight (syntax + contracts + launchd dry-runs)
+        run: npm run preflight
+      - name: Swift capsule typecheck
+        run: swiftc -swift-version 5 -typecheck helper/DeskwardCapsule.swift

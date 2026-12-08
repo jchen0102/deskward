@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en" data-theme="auto">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="description" content="deskward — a local-first desk radar for coding agents" />
+    <title>deskward</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/app.css" />
+  </head>
+  <body>
+    <div class="shell">
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true"></span>
+          <span class="brand-name">deskward</span>
+          <span class="brand-version" id="version"></span>
+        </div>
+        <div class="controls">
+          <button type="button" class="ghost" id="lang">EN</button>
+          <button type="button" class="ghost" id="theme">Auto</button>
+          <button type="button" class="ghost" id="mark-all">Mark all seen</button>
+          <button type="button" class="ghost" id="sources-toggle" aria-expanded="false">Sources</button>
+        </div>
+      </header>
+
+      <section class="stats" id="stats" aria-label="Status">
+        <div class="stat stat-waiting">
+          <span class="stat-value" id="stat-waiting">0</span>
+          <span class="stat-label" id="stat-waiting-label">Waiting</span>
+        </div>
+        <div class="stat stat-review">
+          <span class="stat-value" id="stat-review">0</span>
+          <span class="stat-label" id="stat-review-label">To review</span>
+        </div>
+        <div class="stat stat-executing">
+          <span class="stat-value" id="stat-executing">0</span>
+          <span class="stat-label" id="stat-executing-label">Executing</span>
+        </div>
+        <div class="stat stat-sources">
+          <span class="stat-value" id="stat-sources">0</span>
+          <span class="stat-label" id="stat-sources-label">Sources</span>
+        </div>
+      </section>
+
+      <div class="toolbar">
+        <label class="search" for="search">
+          <span class="search-glyph" aria-hidden="true"></span>
+          <input id="search" type="search" autocomplete="off" spellcheck="false" placeholder="Search" />
+        </label>
+        <div class="chips" id="chips" role="tablist" aria-label="Filters"></div>
+      </div>
+
+      <main class="list" id="list" aria-live="polite"></main>
+
+      <footer class="foot">
+        <span class="foot-left" id="foot-status">Connecting…</span>
+        <span class="foot-right" id="foot-updated"></span>
+      </footer>
+    </div>
+
+    <aside class="drawer" id="drawer" hidden aria-label="Sources">
+      <div class="drawer-head">
+        <h2 id="drawer-title">Sources</h2>
+        <button type="button" class="ghost" id="drawer-close" aria-label="Close">×</button>
+      </div>
+      <p class="drawer-hint" id="drawer-hint"></p>
+      <ul class="source-list" id="source-list"></ul>
+    </aside>
+    <div class="scrim" id="scrim" hidden></div>
+    <div class="toast" id="toast" role="status" hidden></div>
+
+    <script nonce="__DESKWARD_NONCE__">window.__DESKWARD_BOOT__ = /*__DESKWARD_BOOT__*/null;</script>
+    <script src="/app.js" defer></script>
+  </body>
+</html>

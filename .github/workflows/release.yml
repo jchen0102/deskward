@@ -1,0 +1,48 @@
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  capsule:
+    name: universal capsule
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Preflight gate
+        run: npm run preflight
+      - name: Build arm64 + x86_64
+        run: |
+          mkdir -p build
+          swiftc -swift-version 5 -O -target arm64-apple-macos13.0 \
+            -o build/DeskwardCapsule-arm64 helper/DeskwardCapsule.swift
+          swiftc -swift-version 5 -O -target x86_64-apple-macos13.0 \
+            -o build/DeskwardCapsule-x86_64 helper/DeskwardCapsule.swift
+          lipo -create build/DeskwardCapsule-arm64 build/DeskwardCapsule-x86_64 \
+            -output build/DeskwardCapsule
+          lipo -archs build/DeskwardCapsule
+      - name: Sign and checksum
+        run: |
+          codesign --force --sign - build/DeskwardCapsule
+          codesign --verify --strict --verbose=2 build/DeskwardCapsule
+          cd build
+          shasum -a 256 DeskwardCapsule > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Upload release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \
+            || gh release create "$GITHUB_REF_NAME" \
+                 --title "deskward $GITHUB_REF_NAME" \
+                 --notes-file CHANGELOG.md
+          gh release upload "$GITHUB_REF_NAME" \
+            build/DeskwardCapsule build/SHA256SUMS.txt --clobber
