@@ -45,6 +45,17 @@ agents decide what to do with the text they read.
   `alerts.json` write leaves the action queued and rolls back the in-memory ack, so
   the next refresh retries instead of reporting a phantom ack.
 - The v0.1 action queue ordering no longer risks losing a review/ack on a crash.
+- Claude loop fingerprints are now a 16-hex hash; raw command text no longer reaches
+  alerts, `status.json`, `/api/state` or MCP output. Duplicate `tool_result` ids count
+  once, switching commands clears the old loop, and the streak survives a rolling
+  256 KiB tail while stale idle sessions stop alerting.
+- DSH approval asks are remembered per (session, open-turn start) so a large log
+  append cannot hide an unresolved approval; partial tails without the current
+  turn's start are treated as uncertain.
+- `read_tail` now keeps the newest 8192 bytes and decodes multi-frame zstd backwards
+  so the last event is always present.
+- Ack and review persistence failures no longer abort the rest of the refresh; the
+  queue file is kept for a retry and in-memory state rolls back.
 
 ### Security
 

@@ -340,10 +340,7 @@
   function alertDetail(alert) {
     if (!alert || typeof alert !== 'object') return ''
     const source = sourceLabel(alert.source)
-    if (alert.kind === 'looping') {
-      const command = typeof alert.signature === 'string' ? shortPath(alert.signature) : ''
-      return [source, alert.tool, command].filter(Boolean).join(' · ')
-    }
+    if (alert.kind === 'looping') return [source, alert.tool].filter(Boolean).join(' · ')
     const last = typeof alert.since === 'number' ? relTime(alert.since) : ''
     return [source, state.lang === 'zh' ? '上次活动' : 'last activity', last].filter(Boolean).join(' · ')
   }

@@ -78,7 +78,8 @@ Ack 是持久状态，不是一次性隐藏：
 - `alerts.json` 按异常 id（`stalled:<item>:<lastProgressAt>` 或 `looping:<item>:<首个失败 tool_use.id>`）保存 ack。异常活跃期间 ack 一直保留；异常结束后再保留 7 天并清理。
 - 重复 ack 同一个 id 幂等；新的异常 id 永远不会继承旧 ack。
 - `actions/` 队列先完成持久化、再删除文件；若守护进程在两步之间崩溃，重放是幂等的，不会丢操作。
-- 文案只说事实：「同一命令连续失败 3 次」，不宣称比较过报错原因。
+- 文案只说事实：「同一命令连续失败 3 次」，不宣称比较过报错原因。命令文本与工具入参只做规范化后取 16 位 SHA-256 短哈希用于比对；原始命令不会出现在 alerts、`status.json`、`/api/state`、MCP 结果或界面中。
+- 重复失败识别可跨 256 KiB 滚动尾部：按 session 记住本轮首个失败 tool_use id，已 Ack 的同一事件保持原 id；超过 30 分钟无活动的旧 idle 会话不再持续报循环。
 
 ## MCP 控制面
 
@@ -103,7 +104,7 @@ Ack 是持久状态，不是一次性隐藏：
 | `deskward_ack_alert` | 原子写入 `{ type: "ack-alert", alertId }` 到 `actions/`；离线入队会如实标注 |
 | `deskward_mark_seen` | 原子写入 `{ type: "review", id }` 到 `actions/` |
 
-`read_tail` 只接受 item id，绝不接受路径：拒绝私有适配器，`realpath` 后必须仍位于该来源根目录内；原始读取上限 128 KiB，zstd 解压上限 256 KiB，先脱敏常见 Bearer/token/password 形态，再按 UTF-8 字符边界截断到 8192 bytes。二进制或不支持的格式返回明确错误。
+`read_tail` 只接受 item id，绝不接受路径：拒绝私有适配器，`realpath` 后必须仍位于该来源根目录内；原始读取上限 128 KiB，多帧 zstd 从最后一帧倒序解压且总解压上限 256 KiB，先脱敏常见 Bearer/token/password 形态，再按 UTF-8 字符边界保留最新 8192 bytes。二进制或不支持的格式返回明确错误。
 
 ## 组成
 

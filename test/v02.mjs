@@ -60,6 +60,8 @@ function zstdFrame(lines) {
 
 const now = Date.now()
 const minute = 60_000
+const COMMAND_MARKER = 'TOPSECRET_CMD_MARKER_9f3b'
+const loopCommand = `npm test --fixture=${COMMAND_MARKER}`
 
 /* ------------------------------------------------------------------ fixtures */
 
@@ -143,6 +145,18 @@ dshCase('dsh-approval-late', lateCwd, 'DSH overdue approval fixture', {
   },
 })
 
+const rolledAt = now - 31 * minute
+const rolledLogFile = dshCase('dsh-rolled', '/tmp/dsh-rolled', 'DSH rolled approval fixture', {
+  changedAt: rolledAt,
+  log: {
+    mtime: rolledAt,
+    buffer: zstdFrame([
+      { type: 'turn/start', seq: 1, time: rolledAt },
+      { type: 'approval/asked', seq: 2, time: rolledAt, data: { id: 'rolled-approval', toolName: 'Bash', reason: 'rolled approval' } },
+    ]),
+  },
+})
+
 const missingAt = now - 12 * minute
 dshCase('dsh-missing-log', '/tmp/dsh-missing', 'DSH missing log fixture', { changedAt: missingAt })
 
@@ -175,12 +189,12 @@ const loopLines = [claudeRecord('user', [{ type: 'text', text: 'loop fixture tas
 for (let index = 1; index <= 3; index += 1) {
   const id = `loop-tool-${index}`
   loopLines.push(
-    claudeRecord('assistant', [{ type: 'tool_use', id, name: 'Bash', input: { command: 'npm test' } }], now - 4 * minute + index * 1000),
+    claudeRecord('assistant', [{ type: 'tool_use', id, name: 'Bash', input: { command: loopCommand } }], now - 4 * minute + index * 1000),
   )
   loopLines.push(
     claudeRecord(
       'user',
-      [{ type: 'tool_result', tool_use_id: id, is_error: true, content: `failure ${index}: ${'x'.repeat(30_000)}` }],
+      [{ type: 'tool_result', tool_use_id: id, is_error: true, content: `failure ${index}: ${'x'.repeat(74 * 1024)}` }],
       now - 4 * minute + index * 1000 + 500,
     ),
   )
@@ -188,6 +202,7 @@ for (let index = 1; index <= 3; index += 1) {
 writeFile(loopFile, loopLines.map(json).join('\n') + '\n')
 setMtime(loopFile, now - minute)
 check('loop fixture exceeds the old 64 KiB window', fs.statSync(loopFile).size > 64 * 1024, `${fs.statSync(loopFile).size} bytes`)
+check('three failures still fit the 256 KiB window', fs.statSync(loopFile).size < 256 * 1024, `${fs.statSync(loopFile).size} bytes`)
 
 /* one private adapter that proves full-list filtering beyond the 60-item UI cap */
 writeFile(
@@ -210,7 +225,7 @@ writeFile(
 const { makeItem, writeJsonAtomic } = await import('../lib/util.js')
 const { scanClaude } = await import('../lib/sources/claude.js')
 const { scanDsh } = await import('../lib/sources/dsh.js')
-const { deriveAlerts, createAlertStore, loadAlertStore } = await import('../lib/alerts.js')
+const { applyAlertState, deriveAlerts, createAlertStore, loadAlertStore } = await import('../lib/alerts.js')
 const { rootsFor } = await import('../lib/paths.js')
 const { createEngine } = await import('../lib/engine.js')
 const { claudeStaticFromText } = await import('../lib/claude-status.js')
@@ -226,13 +241,15 @@ const passthrough = makeItem('dsh', 'session', {
   lastProgressAt: 12345,
   approvalUncertain: true,
   hasUnresolvedApproval: true,
-  looping: { tool: 'Bash', count: 3, signature: 'npm test', since: 1000, streakKey: 'tool-a' },
+  looping: { tool: 'Bash', count: 3, signatureHash: 'a'.repeat(16), since: 1000, streakKey: 'tool-a' },
   alert: { id: 'alert-a', acked: true },
 })
 equal('makeItem keeps lastProgressAt', passthrough.lastProgressAt, 12345)
 equal('makeItem keeps approvalUncertain', passthrough.approvalUncertain, true)
 equal('makeItem keeps hasUnresolvedApproval', passthrough.hasUnresolvedApproval, true)
 equal('makeItem keeps looping count', passthrough.looping?.count, 3)
+equal('makeItem keeps only the signature hash', passthrough.looping?.signatureHash, 'a'.repeat(16))
+equal('makeItem drops a legacy raw signature', passthrough.looping?.signature, undefined)
 equal('makeItem keeps alert', passthrough.alert?.id, 'alert-a')
 
 /* ------------------------------------------------ Claude cache + loop scan */
@@ -247,7 +264,8 @@ const loopScan = scanClaude({ now, roots })
 const loopItem = loopScan.find((item) => item.key === 'loop-fixture')
 equal('three repeated failures detected', loopItem?.looping?.count, 3)
 equal('streak anchored to the first tool_use id', loopItem?.looping?.streakKey, 'loop-tool-1')
-equal('looping signature is the normalized command', loopItem?.looping?.signature, 'npm test')
+check('looping uses only a 16-hex signature hash', /^[a-f0-9]{16}$/.test(loopItem?.looping?.signatureHash ?? ''))
+equal('looping never exposes the raw signature', loopItem?.looping?.signature, undefined)
 const loopAgain = scanClaude({ now: now + 5000, roots }).find((item) => item.key === 'loop-fixture')
 equal('repeat scan is idempotent', loopAgain?.looping?.count, 3)
 equal('repeat scan keeps streakKey', loopAgain?.looping?.streakKey, 'loop-tool-1')
@@ -255,6 +273,31 @@ const loopText = loopLines.map(json).join('\n') + '\n'
 equal('tool_result-only user records never reset the streak', claudeStaticFromText(loopText).looping?.count, 3)
 const resetText = loopText + json(claudeRecord('user', [{ type: 'text', text: 'new instruction' }], now)) + '\n'
 equal('a genuine user instruction resets the streak', claudeStaticFromText(resetText).looping, undefined)
+
+const duplicateLines = [claudeRecord('user', [{ type: 'text', text: 'duplicate result fixture' }], now - 3 * minute)]
+duplicateLines.push(
+  claudeRecord('assistant', [{ type: 'tool_use', id: 'dup-1', name: 'Bash', input: { command: 'npm run duplicate' } }], now - 2 * minute),
+)
+for (let index = 0; index < 3; index += 1) {
+  duplicateLines.push(
+    claudeRecord('user', [{ type: 'tool_result', tool_use_id: 'dup-1', is_error: true, content: 'same failure' }], now - 2 * minute + index * 100),
+  )
+}
+const duplicateFacts = claudeStaticFromText(duplicateLines.map(json).join('\n') + '\n')
+equal('duplicate tool_result ids count only once', duplicateFacts.failureIds.length, 1)
+equal('duplicate results never fabricate a loop', duplicateFacts.looping, undefined)
+
+const differentLines = [claudeRecord('user', [{ type: 'text', text: 'different command fixture' }], now - 3 * minute)]
+for (let index = 1; index <= 3; index += 1) {
+  const id = `diff-a-${index}`
+  differentLines.push(claudeRecord('assistant', [{ type: 'tool_use', id, name: 'Bash', input: { command: 'npm test' } }], now - 2 * minute + index * 1000))
+  differentLines.push(claudeRecord('user', [{ type: 'tool_result', tool_use_id: id, is_error: true, content: 'no' }], now - 2 * minute + index * 1000 + 500))
+}
+differentLines.push(claudeRecord('assistant', [{ type: 'tool_use', id: 'diff-b-1', name: 'Bash', input: { command: 'npm build' } }], now - minute))
+differentLines.push(claudeRecord('user', [{ type: 'tool_result', tool_use_id: 'diff-b-1', is_error: true, content: 'no' }], now - minute + 500))
+const differentFacts = claudeStaticFromText(differentLines.map(json).join('\n') + '\n')
+equal('a different command clears the old looping', differentFacts.looping, undefined)
+equal('a different command starts a new one-call streak', differentFacts.failureIds.length, 1)
 
 /* --------------------------------------------------------------- engine run */
 
@@ -280,6 +323,9 @@ equal('two DSH stalled alerts', stalledAlerts.length, 2)
 equal('stats.alerts counts unacked alerts', initial.stats.alerts, 3)
 const loopAlert = loopingAlerts[0]
 const loopAlertId = loopAlert?.id
+check('alert exposes only tool and count', loopAlert?.tool === 'Bash' && loopAlert?.count === 3)
+check('alert never carries a raw signature', loopAlert?.signature === undefined)
+check('alert never carries the signature hash', loopAlert?.signatureHash === undefined)
 
 /* DSH P0: an 8-minute approval is a waiting row, never silence. */
 const dshApprovalScan = makeItem('dsh', 'session', scanDsh({ now, roots }).find((item) => item.key === 'dsh-approval'))
@@ -312,6 +358,24 @@ const dshTouchFresh = makeItem('dsh', 'session', scanDsh({ now: now + 2 * minute
 equal('fresh log mtime suppresses stalled', deriveAlerts([dshTouchFresh], now + 2 * minute, { stallMinutes: 8 }).length, 0)
 check('touched fixture exposes the fresh progress', typeof dshTouchFresh?.lastProgressAt === 'number')
 check('touched progress is newer than the projection', (dshTouchFresh?.lastProgressAt ?? 0) > touchedAt)
+
+/* Old idle sessions must not keep a looping alert alive forever. */
+const staleLoopItem = makeItem('claude', 'claude', {
+  key: 'stale-loop',
+  title: 'Stale loop',
+  status: 'idle',
+  changedAt: now - 2 * 24 * 60 * minute,
+  looping: { tool: 'Bash', count: 3, signatureHash: 'a'.repeat(16), since: now - 2 * 24 * 60 * minute, streakKey: 'stale-1' },
+})
+equal('old idle loops do not alert', deriveAlerts([staleLoopItem], now, { stallMinutes: 8 }).length, 0)
+const freshLoopItem = makeItem('claude', 'claude', {
+  key: 'fresh-loop',
+  title: 'Fresh loop',
+  status: 'idle',
+  changedAt: now - minute,
+  looping: { tool: 'Bash', count: 3, signatureHash: 'b'.repeat(16), since: now - 2 * minute, streakKey: 'fresh-1' },
+})
+equal('recent idle loops still alert', deriveAlerts([freshLoopItem], now, { stallMinutes: 8 }).length, 1)
 
 /* No mtime-only source may produce stalled. */
 const foreign = [
@@ -346,8 +410,8 @@ check('replayed ack file removed', !fs.existsSync(path.join(actionsDir, '0002-ac
 function appendLoopFailure(index) {
   const id = `loop-tool-${index}`
   const lines = [
-    claudeRecord('assistant', [{ type: 'tool_use', id, name: 'Bash', input: { command: 'npm test' } }], Date.now() - 1000),
-    claudeRecord('user', [{ type: 'tool_result', tool_use_id: id, is_error: true, content: 'again' }], Date.now() - 500),
+    claudeRecord('assistant', [{ type: 'tool_use', id, name: 'Bash', input: { command: loopCommand } }], Date.now() - 1000),
+    claudeRecord('user', [{ type: 'tool_result', tool_use_id: id, is_error: true, content: 'again: ' + 'y'.repeat(74 * 1024) }], Date.now() - 500),
   ]
   fs.appendFileSync(loopFile, lines.map(json).join('\n') + '\n')
   setMtime(loopFile, Date.now())
@@ -358,6 +422,8 @@ const fourth = engine.state.items.find((item) => item.id === claudeLoopItem.id)
 equal('fourth failure keeps the incident id', engine.state.alerts.filter((alert) => alert.id === loopAlertId).length, 0)
 equal('fourth failure keeps the item quiet', fourth?.alert?.acked, true)
 equal('fourth failure updates the count', fourth?.looping?.count, 4)
+equal('fourth failure keeps the original streak key across the roll', fourth?.looping?.streakKey, 'loop-tool-1')
+check('fourth failure pushes the tail past 256 KiB', fs.statSync(loopFile).size > 256 * 1024, `${fs.statSync(loopFile).size} bytes`)
 equal('fourth failure keeps the other alerts', engine.state.stats.alerts, 2)
 
 /* a successful edit resets the streak and resolves the incident */
@@ -382,9 +448,26 @@ check('new streak uses a new incident id', newAlerts[0]?.id !== loopAlertId)
 equal('new streak anchors to the new first id', newAlerts[0]?.id.includes('loop-tool-5'), true)
 equal('new streak count is three', newAlerts[0]?.count, 3)
 
+/* The approval ask is pushed out of the tail; memory must keep it unresolved. */
+const rolledFiller = Array.from({ length: 3_000 }, (_, index) =>
+  json({ type: 'log/note', seq: 100 + index, data: 'z'.repeat(100) }),
+).join('\n') + '\n'
+fs.appendFileSync(rolledLogFile, rolledFiller)
+setMtime(rolledLogFile, rolledAt)
+await engine.refresh('probe-dsh-rolled')
+const rolledItem = engine.state.items.find((item) => item.id === 'dsh:session:dsh-rolled')
+check('rolled log exceeds the tail window', fs.statSync(rolledLogFile).size > 256 * 1024, `${fs.statSync(rolledLogFile).size} bytes`)
+equal('rolled approval stays unresolved from memory', rolledItem?.hasUnresolvedApproval, true)
+equal('partial tail is marked uncertain', rolledItem?.approvalUncertain, true)
+equal('rolled approval never becomes stalled', deriveAlerts([rolledItem], now, { stallMinutes: 8 }).length, 0)
+check('rolled approval has no stalled alert', engine.state.alerts.every((alert) => alert.itemId !== 'dsh:session:dsh-rolled'))
+
 /* ------------------------------------------------------- DSH engine status */
 
-const statusSnapshot = JSON.parse(fs.readFileSync(path.join(DATA, 'status.json'), 'utf8'))
+const statusText = fs.readFileSync(path.join(DATA, 'status.json'), 'utf8')
+check('status.json never leaks the raw command', !statusText.includes(COMMAND_MARKER))
+check('alerts.json never leaks the raw command', !fs.readFileSync(alertFile, 'utf8').includes(COMMAND_MARKER))
+const statusSnapshot = JSON.parse(statusText)
 equal('status json version', statusSnapshot.version, 2)
 equal('status json exposes active alerts', statusSnapshot.alerts.length, engine.state.alerts.length)
 equal('status json counts alerts', statusSnapshot.stats.alerts, engine.state.alerts.length)
@@ -471,6 +554,57 @@ await engine.refresh('probe-review-durability-recover')
 check('recovered review persistence consumes the queue file', !fs.existsSync(reviewAction))
 check('recovered review persistence writes reviewed.json', typeof reviewedItems()['manual:review:1'] === 'number')
 
+/* write failures must not abort the same action batch or the refresh */
+const isolationData = path.join(WORK, 'isolation-data')
+const throwingStore = {
+  ack() {
+    throw new Error('disk failure')
+  },
+  reconcile() {},
+  status() {
+    return {}
+  },
+}
+const isolationEngine = createEngine({
+  home: HOME,
+  dataDir: isolationData,
+  intervalMs: 60 * 60 * 1000,
+  alertStore: throwingStore,
+})
+await isolationEngine.start()
+writeJsonAtomic(path.join(isolationData, 'actions', '0001-ack.json'), { type: 'ack-alert', alertId: 'stalled:isolation:1' })
+writeJsonAtomic(path.join(isolationData, 'actions', '0002-review.json'), { type: 'review', id: 'isolation:review' })
+await isolationEngine.refresh('probe-isolation')
+check('ack write failure keeps the ack queued', fs.existsSync(path.join(isolationData, 'actions', '0001-ack.json')))
+check('ack write failure does not block the next review', !fs.existsSync(path.join(isolationData, 'actions', '0002-review.json')))
+const isolationReviewed = JSON.parse(fs.readFileSync(path.join(isolationData, 'reviewed.json'), 'utf8')).items ?? {}
+check('review after a failed ack is persisted', typeof isolationReviewed['isolation:review'] === 'number')
+await isolationEngine.stop()
+
+const unitItem = { id: 'unit:1', source: 'claude', status: 'running', changedAt: now }
+const unitAlert = {
+  id: 'looping:unit:1:tool-1',
+  itemId: 'unit:1',
+  source: 'claude',
+  kind: 'looping',
+  severity: 'warn',
+  title: 'Repeated failure',
+  detail: 'Same command failed 3 times',
+  tool: 'Bash',
+  count: 3,
+  detectedAt: now,
+  since: now,
+}
+const unitStore = { reconcile() { throw new Error('disk failure') }, status() { return {} } }
+const unitActive = applyAlertState([unitItem], [unitAlert], unitStore, now)
+equal('reconcile failure is non-fatal', unitActive.length, 1)
+equal('reconcile failure still decorates the item', unitItem.alert?.id, unitAlert.id)
+
+const clockedFile = path.join(WORK, 'clocked', 'alerts.json')
+const clocked = createAlertStore({ file: clockedFile, now: () => 1000 })
+clocked.reconcile(new Set(['clocked:1']), 4242)
+equal('reconcile uses the supplied clock', clocked.status('clocked:1').detectedAt, 4242)
+
 /* ------------------------------------------------------------- HTTP server */
 
 const server = await startServer(engine, { port: 0 })
@@ -535,10 +669,12 @@ check('one alert remains for the MCP ack', Boolean(sharedAlert))
 
 const defaultState = await request({ urlPath: '/api/state' })
 const fullState = await request({ urlPath: '/api/state?full=1' })
+check('api state never leaks the raw command', !JSON.stringify(defaultState.data).includes(COMMAND_MARKER) && !JSON.stringify(fullState.data).includes(COMMAND_MARKER))
 equal('default api state caps items', defaultState.data.items.length, 60)
 check('full api state returns the complete list', fullState.data.items.length > 60, `${fullState.data.items.length}`)
 check('full api state keeps transcript paths', fullState.data.items.some((item) => typeof item.transcriptPath === 'string'))
 check('api state exposes alerts', Array.isArray(fullState.data.alerts))
+check('api state never exposes internal looping', fullState.data.items.every((item) => item.looping === undefined))
 
 const settingsResponse = await request({
   method: 'POST',
@@ -547,6 +683,17 @@ const settingsResponse = await request({
   body: { stallMinutes: 12 },
 })
 equal('settings accept stallMinutes', settingsResponse.data.settings?.stallMinutes, 12)
+
+/* MCP live status/list must not leak the command either. */
+const liveMcp = await runMcp(
+  { DESKWARD_HOME: DATA, DESKWARD_SCAN_HOME: HOME },
+  [
+    { jsonrpc: '2.0', id: 40, method: 'tools/call', params: { name: 'deskward_status', arguments: {} } },
+    { jsonrpc: '2.0', id: 41, method: 'tools/call', params: { name: 'deskward_list_tasks', arguments: { source: 'claude', limit: 100 } } },
+  ],
+)
+check('mcp status never leaks the raw command', !liveMcp.stdout.includes(COMMAND_MARKER))
+check('mcp list_tasks never leaks the raw command', !liveMcp.stdout.includes(COMMAND_MARKER))
 
 /* ----------------------------------------------------- MCP offline protocol */
 
@@ -588,6 +735,20 @@ const offlineHome = path.join(WORK, 'offline-home')
 const offlineData = path.join(WORK, 'offline-data')
 fs.mkdirSync(offlineHome, { recursive: true })
 fs.mkdirSync(offlineData, { recursive: true })
+const offlineItems = Array.from({ length: 60 }, (_, index) => ({
+  id: `snapshot:${index}`,
+  source: 'dsh',
+  title: `Snapshot ${index}`,
+  status: 'idle',
+}))
+writeJsonAtomic(path.join(offlineData, 'status.json'), {
+  version: 2,
+  updatedAt: now,
+  stats: { total: 70, alerts: 0, waiting: 0, toReview: 0, executing: 0, sources: 1, sourcesTotal: 7 },
+  alerts: [],
+  sources: [],
+  items: offlineItems,
+})
 const offline = await runMcp(
   { DESKWARD_HOME: offlineData, DESKWARD_SCAN_HOME: offlineHome },
   [
@@ -614,6 +775,9 @@ equal('mcp initialize server name', byId.get(1)?.result?.serverInfo?.name, 'desk
 equal('mcp exposes five tools', byId.get(2)?.result?.tools?.length, 5)
 equal('mcp status is offline', toolPayload(3).offline, true)
 equal('mcp list is offline', toolPayload(4).offline, true)
+equal('offline list reports the snapshot total', toolPayload(4).snapshotTotal, 70)
+equal('offline list flags an incomplete snapshot', toolPayload(4).snapshotComplete, false)
+equal('offline list returns the available snapshot items', toolPayload(4).total, 60)
 equal('mcp read_tail is explicit offline', toolPayload(5).error, 'daemon_offline')
 equal('mcp ack queues while offline', toolPayload(6).queued, true)
 equal('mcp mark_seen queues while offline', toolPayload(7).queued, true)
@@ -625,6 +789,28 @@ const queuedFiles = fs.readdirSync(path.join(offlineData, 'actions')).map((name)
 )
 check('mcp ack action persisted', queuedFiles.some((entry) => entry.type === 'ack-alert' && entry.alertId === 'stalled:x:1'))
 check('mcp review action persisted', queuedFiles.some((entry) => entry.type === 'review' && entry.id === 'dsh:session:x'))
+
+const completeData = path.join(WORK, 'offline-complete')
+fs.mkdirSync(completeData, { recursive: true })
+writeJsonAtomic(path.join(completeData, 'status.json'), {
+  version: 2,
+  updatedAt: now,
+  stats: { total: 2, alerts: 0, waiting: 0, toReview: 0, executing: 0, sources: 1, sourcesTotal: 7 },
+  alerts: [],
+  sources: [],
+  items: [
+    { id: 'complete:1', source: 'dsh', title: 'Complete one', status: 'idle' },
+    { id: 'complete:2', source: 'dsh', title: 'Complete two', status: 'idle' },
+  ],
+})
+const complete = await runMcp(
+  { DESKWARD_HOME: completeData, DESKWARD_SCAN_HOME: offlineHome },
+  [{ jsonrpc: '2.0', id: 50, method: 'tools/call', params: { name: 'deskward_list_tasks', arguments: {} } }],
+)
+const completePayload = JSON.parse(complete.lines[0]?.result?.content?.[0]?.text ?? '{}')
+equal('complete snapshot is flagged complete', completePayload.snapshotComplete, true)
+equal('complete snapshot reports its total', completePayload.snapshotTotal, 2)
+equal('complete snapshot returns every item', completePayload.total, 2)
 
 /* ------------------------------------------------ MCP online + privacy edge */
 
@@ -661,6 +847,17 @@ try {
 writeFile(binaryTranscript, Buffer.from([0, 1, 2, 3, 65, 66]))
 writeFile(zstdTranscript, zlib.zstdCompressSync(Buffer.from('A'.repeat(600_000))))
 
+const plainTranscript = path.join(onlineHome, '.claude', 'projects', 'latest.jsonl')
+writeFile(plainTranscript, 'FIRST_PLAIN_MARKER\n' + 'x'.repeat(12 * 1024) + '\nLAST_PLAIN_MARKER\n')
+const multiZstdTranscript = path.join(onlineHome, '.claude', 'projects', 'multi.zstd')
+const multiFrames = []
+for (let index = 0; index < 40; index += 1) {
+  multiFrames.push(
+    zlib.zstdCompressSync(Buffer.from(`FRAME_${index}: ${'q'.repeat(10 * 1024)}\nEND_FRAME_${index}\n`)),
+  )
+}
+writeFile(multiZstdTranscript, Buffer.concat(multiFrames))
+
 const onlineItems = []
 for (let index = 0; index < 70; index += 1) {
   onlineItems.push({
@@ -686,6 +883,8 @@ onlineItems.push(alertItem)
 onlineItems.push({ id: 'claude:claude:symlink', source: 'claude', title: 'Symlink transcript', transcriptPath: symlinkTranscript, changedAt: now })
 onlineItems.push({ id: 'claude:claude:binary', source: 'claude', title: 'Binary transcript', transcriptPath: binaryTranscript, changedAt: now })
 onlineItems.push({ id: 'claude:claude:zstd', source: 'claude', title: 'Zstd transcript', transcriptPath: zstdTranscript, changedAt: now })
+onlineItems.push({ id: 'claude:claude:plain', source: 'claude', title: 'Plain transcript', transcriptPath: plainTranscript, changedAt: now })
+onlineItems.push({ id: 'claude:claude:multizstd', source: 'claude', title: 'Multi-frame zstd transcript', transcriptPath: multiZstdTranscript, changedAt: now })
 onlineItems.push({ id: 'claude:claude:missing', source: 'claude', title: 'Missing transcript', transcriptPath: missingTranscript, changedAt: now })
 onlineItems.push({ id: 'custom:session:secret', source: 'custom', custom: true, title: 'Custom source', transcriptPath: outsideFile, changedAt: now })
 
@@ -725,6 +924,8 @@ const online = await runMcp(
     { jsonrpc: '2.0', id: 19, method: 'tools/call', params: { name: 'deskward_read_tail', arguments: { id: 'claude:claude:binary' } } },
     { jsonrpc: '2.0', id: 20, method: 'tools/call', params: { name: 'deskward_read_tail', arguments: { id: 'claude:claude:zstd' } } },
     { jsonrpc: '2.0', id: 21, method: 'tools/call', params: { name: 'deskward_read_tail', arguments: { id: 'claude:claude:nope' } } },
+    { jsonrpc: '2.0', id: 22, method: 'tools/call', params: { name: 'deskward_read_tail', arguments: { id: 'claude:claude:plain' } } },
+    { jsonrpc: '2.0', id: 23, method: 'tools/call', params: { name: 'deskward_read_tail', arguments: { id: 'claude:claude:multizstd' } } },
   ],
 )
 fakeDaemon.close()
@@ -750,6 +951,7 @@ check('read_tail keeps Chinese text', tail.text.includes('中文'))
 check('read_tail never introduces replacement characters', !tail.text.includes('\uFFFD'))
 check('read_tail caps at 8192 UTF-8 bytes', Buffer.byteLength(tail.text, 'utf8') <= 8192)
 equal('read_tail marks truncation', tail.truncated, true)
+check('read_tail keeps the newest transcript marker', tail.text.includes('tail-marker'))
 equal('read_tail rejects a symlink escape', onlineTool(16).error, 'path_outside_source')
 equal('read_tail rejects custom sources', onlineTool(17).error, 'forbidden_source')
 equal('read_tail reports a missing file', onlineTool(18).error, 'transcript_missing')
@@ -758,15 +960,33 @@ const zstdTail = onlineTool(20)
 equal('read_tail decodes zstd', zstdTail.ok, true)
 check('read_tail caps zstd decompression', zstdTail.decompressedBytes <= 256 * 1024, `${zstdTail.decompressedBytes}`)
 equal('read_tail reports unknown ids', onlineTool(21).error, 'not_found')
+const plainTail = onlineTool(22)
+equal('plain tail read succeeds', plainTail.ok, true)
+check('plain tail keeps the newest marker', plainTail.text.includes('LAST_PLAIN_MARKER'))
+check('plain tail drops the oldest marker', !plainTail.text.includes('FIRST_PLAIN_MARKER'))
+check('plain tail stays within 8192 bytes', Buffer.byteLength(plainTail.text, 'utf8') <= 8192)
+check('plain tail has no replacement characters', !plainTail.text.includes('\uFFFD'))
+const multiTail = onlineTool(23)
+equal('multi-frame zstd read succeeds', multiTail.ok, true)
+check('multi-frame zstd keeps the last frame', multiTail.text.includes('END_FRAME_39'))
+check('multi-frame zstd drops the first frame', !multiTail.text.includes('END_FRAME_0'))
+check('multi-frame zstd keeps the newest marker', multiTail.text.includes('END_FRAME_39'))
+check('multi-frame zstd stays within 8192 bytes', Buffer.byteLength(multiTail.text, 'utf8') <= 8192)
+check('multi-frame zstd has no replacement characters', !multiTail.text.includes('\uFFFD'))
+check('multi-frame zstd caps decompression', multiTail.decompressedBytes <= 256 * 1024, `${multiTail.decompressedBytes}`)
 
 /* redaction / UTF-8 helpers */
 check('redactSecrets removes bearer', !redactSecrets('Authorization: Bearer abcdef1234567890').includes('abcdef1234567890'))
 check('redactSecrets removes sk', !redactSecrets('sk-abcdefghijklmnop1234567890').includes('abcdefghijklmnop'))
 check('redactSecrets removes token pairs', !redactSecrets('token=topsecret').includes('topsecret'))
 const boundary = truncateUtf8(`${'a'.repeat(8191)}😀`, 8192)
-equal('utf8 truncation stays on a character boundary', Buffer.byteLength(boundary.text, 'utf8'), 8191)
-check('utf8 truncation does not inject replacement characters', !boundary.text.includes('\uFFFD'))
+equal('utf8 tail truncation keeps the newest bytes', Buffer.byteLength(boundary.text, 'utf8'), 8192)
+check('utf8 tail truncation keeps the final emoji intact', boundary.text.endsWith('😀'))
+check('utf8 tail truncation does not inject replacement characters', !boundary.text.includes('\uFFFD'))
 equal('utf8 truncation reports clipping', boundary.truncated, true)
+const tailed = truncateUtf8('OLDEST_MARKER' + 'x'.repeat(9000) + 'NEWEST_MARKER', 8192)
+check('utf8 tail truncation drops the oldest prefix', !tailed.text.includes('OLDEST_MARKER'))
+check('utf8 tail truncation keeps the newest suffix', tailed.text.endsWith('NEWEST_MARKER'))
 
 /* --------------------------------------------- shared alert ack via MCP */
 
@@ -797,10 +1017,12 @@ includes('changelog has 0.2.0', changelog, '0.2.0')
 const webApp = fs.readFileSync(path.join(ROOT, 'web', 'app.js'), 'utf8')
 includes('web calls the ack endpoint', webApp, '/api/alerts/ack')
 includes('web exposes the stall setting', webApp, 'stallMinutes')
+check('web never renders an alert command signature', !webApp.includes('alert.signature'))
 const capsule = fs.readFileSync(path.join(ROOT, 'helper', 'DeskwardCapsule.swift'), 'utf8')
 includes('capsule reads stats alerts', capsule, 'stats.alerts')
 includes('capsule writes ack actions', capsule, '"type": "ack-alert"')
 includes('capsule renders dismissed alerts', capsule, 'ackedOngoing')
+check('capsule never renders an alert command signature', !capsule.includes('alert.signature'))
 
 /* -------------------------------------------------------------------- done */
 

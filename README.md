@@ -109,7 +109,12 @@ Acknowledgement is durable rather than cosmetic:
 - Queue actions are persisted before the `actions/` file is deleted. If the daemon
   crashes between the two steps, replay is safe because the write is idempotent.
 - The copy is literal: "Same command failed 3 times" — deskward does not claim it
-  compared error reasons.
+  compared error reasons. Command text and tool arguments are normalized and reduced
+  to a 16-hex SHA-256 fingerprint for comparison; raw commands never appear in
+  alerts, `status.json`, `/api/state`, MCP results, or the UI.
+- Repeat detection survives a rolling 256 KiB tail: the first failing tool_use id is
+  remembered per session so an existing incident keeps its id and ack. Old idle
+  sessions do not keep raising loops after 30 minutes without activity.
 
 ## MCP control plane
 
@@ -137,9 +142,10 @@ listener of its own. A typical client entry:
 
 `read_tail` accepts only an item id — never a path. It rejects private adapters,
 resolves the real path and requires it to stay inside that source's root, caps the raw
-read at 128 KiB and zstd output at 256 KiB, redacts common bearer/token/password
-shapes **before** truncating to 8192 UTF-8 bytes on a character boundary. Unsupported
-or binary formats return a typed error.
+read at 128 KiB and zstd output at 256 KiB (decoding multi-frame logs from the newest
+frame backwards), redacts common bearer/token/password shapes **before** keeping the
+newest 8192 UTF-8 bytes on a character boundary. Unsupported or binary formats return
+a typed error.
 
 ## What is in the box
 
