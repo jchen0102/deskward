@@ -15,6 +15,7 @@
   --accent-soft: #eef1fd;
   --accent-line: #c9d3f7;
   --waiting: #b3761c;
+  --alert: #a3611a;
   --review: #375fe0;
   --running: #10845b;
   --failed: #c93c3c;
@@ -42,6 +43,7 @@ html[data-theme='dark'] {
   --accent-soft: #18203a;
   --accent-line: #2b3a63;
   --waiting: #e0a44b;
+  --alert: #d9922e;
   --review: #7d9cf6;
   --running: #46c98b;
   --failed: #ef6b6b;
@@ -204,9 +206,13 @@ button {
 
 .stats {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(138px, 1fr));
   gap: 10px;
   margin-bottom: 18px;
+}
+
+.stat[hidden] {
+  display: none;
 }
 
 .stat {
@@ -245,6 +251,10 @@ button {
   height: 5px;
   border-radius: 50%;
   background: var(--idle);
+}
+
+.stat-alerts .stat-label::before {
+  background: var(--alert);
 }
 
 .stat-waiting .stat-label::before {
@@ -545,6 +555,12 @@ button {
   background: var(--accent-soft);
 }
 
+.badge-alert-acked {
+  color: var(--dim);
+  border-style: dashed;
+  background: transparent;
+}
+
 .card-summary {
   margin-top: 1px;
   font-size: 12.5px;
@@ -703,6 +719,84 @@ button {
   background: var(--failed);
 }
 
+/* ------------------------------------------------------------------ alerts */
+
+.alerts {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 14px;
+}
+
+.alerts[hidden] {
+  display: none;
+}
+
+.alerts-head {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.075em;
+  text-transform: uppercase;
+  color: var(--alert);
+}
+
+.alerts-count {
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.alert-card {
+  display: grid;
+  grid-template-columns: 8px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  padding: 8px 11px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--alert) 30%, var(--line));
+  background: color-mix(in srgb, var(--alert) 7%, var(--panel));
+}
+
+.alert-card.is-acking {
+  opacity: 0.55;
+}
+
+.alert-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--alert);
+}
+
+.alert-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.alert-detail {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.alert-dismiss {
+  border: 1px solid color-mix(in srgb, var(--alert) 36%, var(--line));
+  background: transparent;
+  color: var(--alert);
+  border-radius: 7px;
+  padding: 3px 8px;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.alert-dismiss:hover {
+  background: color-mix(in srgb, var(--alert) 10%, transparent);
+}
+
 /* ------------------------------------------------------------------ drawer */
 
 .scrim {
@@ -821,6 +915,43 @@ button {
 .source-action:hover {
   background: var(--hover);
   color: var(--text);
+}
+
+.settings {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.setting-label {
+  font-size: 12px;
+  font-weight: 550;
+}
+
+.setting-input {
+  width: 72px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--card);
+  color: var(--text);
+  padding: 4px 7px;
+  font: inherit;
+  font-size: 12px;
+  text-align: right;
+}
+
+.setting-hint {
+  margin: 6px 0 0;
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--dim);
 }
 
 /* ------------------------------------------------------------------- toast */

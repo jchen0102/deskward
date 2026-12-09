@@ -31,6 +31,10 @@
           <span class="stat-value" id="stat-waiting">0</span>
           <span class="stat-label" id="stat-waiting-label">Waiting</span>
         </div>
+        <div class="stat stat-alerts" id="stat-alerts-card" hidden>
+          <span class="stat-value" id="stat-alerts">0</span>
+          <span class="stat-label" id="stat-alerts-label">Anomalies</span>
+        </div>
         <div class="stat stat-review">
           <span class="stat-value" id="stat-review">0</span>
           <span class="stat-label" id="stat-review-label">To review</span>
@@ -53,6 +57,8 @@
         <div class="chips" id="chips" role="tablist" aria-label="Filters"></div>
       </div>
 
+      <section class="alerts" id="alerts" aria-label="Anomalies" hidden></section>
+
       <main class="list" id="list" aria-live="polite"></main>
 
       <footer class="foot">
@@ -68,6 +74,13 @@
       </div>
       <p class="drawer-hint" id="drawer-hint"></p>
       <ul class="source-list" id="source-list"></ul>
+      <div class="settings">
+        <label class="setting-row" for="stall-minutes">
+          <span class="setting-label" id="stall-label">Stall after (minutes)</span>
+          <input class="setting-input" id="stall-minutes" type="number" min="1" max="120" step="1" inputmode="numeric" />
+        </label>
+        <p class="setting-hint" id="stall-hint"></p>
+      </div>
     </aside>
     <div class="scrim" id="scrim" hidden></div>
     <div class="toast" id="toast" role="status" hidden></div>

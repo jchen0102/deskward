@@ -20,6 +20,7 @@ import { startServer } from '../lib/server.js'
 import { DAEMON_FILE, DATA_DIR, SCAN_HOME, STATUS_FILE } from '../lib/paths.js'
 import { readJson, runAllowlisted } from '../lib/util.js'
 import { isLoopbackWorkbenchUrl } from '../lib/jump.js'
+import { startMcpServer } from '../lib/mcp.js'
 import {
   CAPSULE_LABEL,
   DAEMON_LABEL,
@@ -58,6 +59,7 @@ Usage:
   deskward hooks status            inspect installed terminal hooks
   deskward hooks install <name>    install a hook (claude|codex|cursor)
   deskward hooks uninstall <name>  remove a hook (claude|codex|cursor|all)
+  deskward mcp                     speak MCP over stdio (local, no network)
   deskward help | --version
 
 Everything runs locally. Reads only local agent state, binds 127.0.0.1, and
@@ -119,14 +121,15 @@ function renderState(state, { pid, url }) {
     typeof state.updatedAt === 'number' ? Math.max(0, Math.round((Date.now() - state.updatedAt) / 1000)) : undefined
   lines.push(`${pad('scanned')} ${age === undefined ? 'never' : `${age}s ago`} · ${state.scanMs ?? 0}ms`)
   lines.push(
-    `${pad('desk')} waiting ${stats.waiting ?? 0} · executing ${stats.executing ?? 0} · to review ${
-      stats.toReview ?? 0
-    } · sources ${stats.sources ?? 0}/${stats.sourcesTotal ?? 0}`,
+    `${pad('desk')} waiting ${stats.waiting ?? 0} · alerts ${stats.alerts ?? 0} · executing ${
+      stats.executing ?? 0
+    } · to review ${stats.toReview ?? 0} · sources ${stats.sources ?? 0}/${stats.sourcesTotal ?? 0}`,
   )
   const items = Array.isArray(state.items) ? state.items : []
   const waiting = items.filter((item) => item.waitingOnMe || item.status === 'waiting').slice(0, 8)
   const review = items.filter((item) => item.needsReview).slice(0, 8)
   const running = items.filter((item) => item.status === 'running').slice(0, 8)
+  const alerts = Array.isArray(state.alerts) ? state.alerts.slice(0, 8) : []
   const section = (title, list) => {
     if (list.length === 0) return
     lines.push('')
@@ -137,6 +140,13 @@ function renderState(state, { pid, url }) {
     }
   }
   section('waiting on you', waiting)
+  if (alerts.length > 0) {
+    lines.push('')
+    lines.push('anomalies')
+    for (const alert of alerts) {
+      lines.push(`  ! ${alert.detail ?? alert.title} · ${alert.source ?? ''}`)
+    }
+  }
   section('to review', review)
   section('executing', running)
   if (items.length === 0) {
@@ -406,6 +416,11 @@ async function commandUninstall(args) {
   console.log('deskward: if you installed terminal hooks, remove them with `deskward hooks uninstall all`')
 }
 
+function commandMcp() {
+  // stdout belongs to JSON-RPC: never print a banner here.
+  startMcpServer()
+}
+
 function commandHooks(args) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [HELPERS, ...args], { stdio: 'inherit' })
@@ -439,6 +454,7 @@ async function main() {
   if (command === 'open') return commandOpen()
   if (command === 'uninstall') return commandUninstall(args)
   if (command === 'hooks') return commandHooks(args.length > 0 ? args : ['status'])
+  if (command === 'mcp') return commandMcp()
   console.error(`deskward: unknown command "${command}"\n`)
   console.log(usage())
   process.exitCode = 1

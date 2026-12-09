@@ -1,3 +1,58 @@
+# Changelog
+
+## 0.2.0
+
+Deterministic supervision, durable acknowledgement, and a zero-dependency MCP control
+plane. deskward itself still makes no LLM calls and spends no tokens; external MCP
+agents decide what to do with the text they read.
+
+### Added
+
+- **Unified alerts** — `lib/alerts.js` derives `stalled` and `looping` incidents with
+  stable ids, persists Ack state in `alerts.json`, keeps a live incident's ack
+  indefinitely, and retains resolved incidents for seven days.
+- **DSH stall detection** — an open turn with a readable log and no progress for
+  `stallMinutes` (default 8, configurable 1–120). Pending approvals suppress the alert
+  at any age; missing/unreadable logs and unavailable zstd skip detection entirely.
+  Mtime-only sources never produce a stall.
+- **Claude repetition detection** — three consecutive distinct `tool_use.id` calls
+  with the same tool and normalized input whose results are all `is_error: true`,
+  detected in a 256 KiB tail. Tool results inside `role: "user"` records are not
+  mistaken for new instructions; a success or a real instruction resets the streak.
+- **Ack transport** — `POST /api/alerts/ack`, the `{ type: "ack-alert", alertId }`
+  action, web Dismiss buttons, capsule Dismiss rows, and MCP `deskward_ack_alert` all
+  share one idempotent persistence path.
+- **MCP server** — `deskward mcp` speaks JSON-RPC 2.0 over stdio with five tools:
+  `deskward_status`, `deskward_list_tasks`, `deskward_read_tail`,
+  `deskward_ack_alert`, `deskward_mark_seen`. Online reads use `/api/state?full=1` so
+  filtering happens before truncation.
+- **Bounded transcript reads** — `read_tail` accepts only an item id, rejects custom
+  sources and paths outside the built-in source root, caps raw/zstd/text bytes,
+  redacts credentials before UTF-8-safe truncation, and reports unsupported formats
+  explicitly.
+- **Workbench and capsule alert UI** — active unacked anomalies, Dismiss, quiet
+  "Ongoing · Dismissed" badges, an alert count in the pill, and a `stallMinutes`
+  setting.
+
+### Fixed
+
+- `makeItem()` now passes through `lastProgressAt`, `approvalUncertain`,
+  `hasUnresolvedApproval` and `looping` instead of silently dropping them.
+- Claude phase is no longer cached together with file bytes: static facts are cached,
+  while status/waiting are recomputed from the current clock, so a file that stops
+  changing truly turns idle.
+- Action handling persists state before deleting the queue file. A failed
+  `alerts.json` write leaves the action queued and rolls back the in-memory ack, so
+  the next refresh retries instead of reporting a phantom ack.
+- The v0.1 action queue ordering no longer risks losing a review/ack on a crash.
+
+### Security
+
+- `read_tail` is confined by `realpath` to known built-in transcript roots, rejects
+  symlink escapes, redacts common bearer/token/password shapes before truncation, and
+  enforces raw, decompressed and output byte limits.
+- Ack writes remain atomic `0600`; the daemon still binds loopback only.
+
 # deskward 0.1.0
 
 The first public beat: a local-first desk radar for every coding agent, plus a native

@@ -18,6 +18,12 @@
       toReview: 'To review',
       executing: 'Executing',
       sources: 'Sources',
+      alerts: 'Anomalies',
+      dismiss: 'Dismiss',
+      ackedOngoing: 'Ongoing · Dismissed',
+      stallLabel: 'Stall after (minutes)',
+      stallHint: 'DSH open turns only. Approval waits and unreadable logs are suppressed.',
+      stallInvalid: 'Use 1–120 minutes.',
       search: 'Search title, project, source…',
       filterAll: 'All',
       filterWaiting: 'Waiting',
@@ -74,6 +80,12 @@
       toReview: '待查看',
       executing: '执行中',
       sources: '数据源',
+      alerts: '异常',
+      dismiss: '知道了',
+      ackedOngoing: '异常持续 · 已知道',
+      stallLabel: '无活动阈值（分钟）',
+      stallHint: '仅针对 DSH 的开放回合；审批等待与不可读日志会被抑制。',
+      stallInvalid: '请输入 1–120 分钟。',
       search: '搜索标题、项目或数据源…',
       filterAll: '全部',
       filterWaiting: '等待',
@@ -136,6 +148,7 @@
     lang: 'en',
     theme: 'auto',
     hiddenSources: [],
+    stallMinutes: 8,
     menuFor: null,
     pending: false,
     lastError: null,
@@ -170,6 +183,9 @@
     setText('stat-review-label', t('toReview'))
     setText('stat-executing-label', t('executing'))
     setText('stat-sources-label', t('sources'))
+    setText('stat-alerts-label', t('alerts'))
+    setText('stall-label', t('stallLabel'))
+    setText('stall-hint', t('stallHint'))
     const search = $('search')
     if (search) search.placeholder = t('search')
     setText('mark-all', t('markAll'))
@@ -279,9 +295,12 @@
   function renderStats() {
     const stats = state.data?.stats ?? {}
     setText('stat-waiting', stats.waiting ?? 0)
+    setText('stat-alerts', stats.alerts ?? 0)
     setText('stat-review', stats.toReview ?? 0)
     setText('stat-executing', stats.executing ?? 0)
     setText('stat-sources', stats.sources ?? 0)
+    const alertCard = $('stat-alerts-card')
+    if (alertCard) alertCard.hidden = (stats.alerts ?? 0) === 0
     const sources = $('stat-sources')
     if (sources) {
       sources.title = `${stats.sources ?? 0}/${stats.sourcesTotal ?? 0} ${t('available')}`
@@ -302,6 +321,57 @@
       button.append(el('span', 'chip-label', t(`filter${filter[0].toUpperCase()}${filter.slice(1)}`)))
       button.append(el('span', 'chip-count', chipCount(filter)))
       host.append(button)
+    }
+  }
+
+  function alertTitle(alert) {
+    if (!alert || typeof alert !== 'object') return ''
+    if (alert.kind === 'stalled') {
+      const minutes = Number.isFinite(alert.minutes) ? alert.minutes : 8
+      return state.lang === 'zh' ? `${minutes} 分钟无新活动` : `No activity for ${minutes}m`
+    }
+    if (alert.kind === 'looping') {
+      const count = Number.isFinite(alert.count) ? alert.count : 3
+      return state.lang === 'zh' ? `同一命令连续失败 ${count} 次` : `Same command failed ${count} times`
+    }
+    return alert.title || ''
+  }
+
+  function alertDetail(alert) {
+    if (!alert || typeof alert !== 'object') return ''
+    const source = sourceLabel(alert.source)
+    if (alert.kind === 'looping') {
+      const command = typeof alert.signature === 'string' ? shortPath(alert.signature) : ''
+      return [source, alert.tool, command].filter(Boolean).join(' · ')
+    }
+    const last = typeof alert.since === 'number' ? relTime(alert.since) : ''
+    return [source, state.lang === 'zh' ? '上次活动' : 'last activity', last].filter(Boolean).join(' · ')
+  }
+
+  function renderAlerts() {
+    const host = $('alerts')
+    if (!host) return
+    host.textContent = ''
+    const alerts = Array.isArray(state.data?.alerts) ? state.data.alerts : []
+    host.hidden = alerts.length === 0
+    if (alerts.length === 0) return
+    const head = el('div', 'alerts-head')
+    head.append(el('span', '', t('alerts')))
+    head.append(el('span', 'alerts-count', alerts.length))
+    host.append(head)
+    for (const alert of alerts) {
+      const card = el('article', 'alert-card')
+      card.dataset.alertId = alert.id
+      card.append(el('span', 'alert-dot'))
+      const body = el('div', 'alert-body')
+      body.append(el('div', 'alert-title', alertTitle(alert)))
+      body.append(el('div', 'alert-detail', alertDetail(alert)))
+      card.append(body)
+      const dismiss = el('button', 'alert-dismiss', t('dismiss'))
+      dismiss.type = 'button'
+      dismiss.dataset.alertId = alert.id
+      card.append(dismiss)
+      host.append(card)
     }
   }
 
@@ -343,6 +413,7 @@
     }
     const badge = badgeFor(item)
     if (badge) titleRow.append(badge)
+    if (item.alert?.acked) titleRow.append(el('span', 'badge badge-alert-acked', t('ackedOngoing')))
     main.append(titleRow)
 
     const summary = el('div', `card-summary${item.summary ? '' : ' is-empty'}`, item.summary || '—')
@@ -491,6 +562,7 @@
   function render() {
     renderStats()
     renderChips()
+    renderAlerts()
     renderList()
     renderDrawer()
     renderFooter()
@@ -515,6 +587,9 @@
     state.theme = settings.theme ?? 'auto'
     document.documentElement.dataset.theme = state.theme
     state.hiddenSources = Array.isArray(settings.hiddenSources) ? settings.hiddenSources : []
+    state.stallMinutes = Number.isInteger(settings.stallMinutes) ? settings.stallMinutes : 8
+    const stallInput = $('stall-minutes')
+    if (stallInput && document.activeElement !== stallInput) stallInput.value = String(state.stallMinutes)
     if (!state.filterInitialized) {
       state.filter = FILTERS.includes(settings.view) ? settings.view : 'all'
       state.filterInitialized = true
@@ -656,6 +731,31 @@
     })
   }
 
+  async function dismissAlert(alertId, button) {
+    if (button) {
+      button.disabled = true
+      button.closest('.alert-card')?.classList.add('is-acking')
+    }
+    try {
+      await post('/api/alerts/ack', { alertId })
+      await refresh()
+    } catch (error) {
+      toast(String(error?.message ?? error))
+      if (button) button.disabled = false
+    }
+  }
+
+  function bindAlerts() {
+    const host = $('alerts')
+    if (!host) return
+    host.addEventListener('click', (event) => {
+      const target = event.target instanceof Element ? event.target.closest('.alert-dismiss') : null
+      if (!target) return
+      event.preventDefault()
+      void dismissAlert(target.dataset.alertId, target)
+    })
+  }
+
   function bindChrome() {
     const chips = $('chips')
     if (chips) {
@@ -727,6 +827,19 @@
     if (closeDrawer) closeDrawer.addEventListener('click', () => setDrawer(false))
     if (scrim) scrim.addEventListener('click', () => setDrawer(false))
 
+    const stallInput = $('stall-minutes')
+    if (stallInput) {
+      stallInput.addEventListener('change', () => {
+        const minutes = Number(stallInput.value)
+        if (!Number.isInteger(minutes) || minutes < 1 || minutes > 120) {
+          toast(t('stallInvalid'))
+          stallInput.value = String(state.stallMinutes)
+          return
+        }
+        void saveSettings({ stallMinutes: minutes })
+      })
+    }
+
     const sourceList = $('source-list')
     if (sourceList) {
       sourceList.addEventListener('click', (event) => {
@@ -768,6 +881,7 @@
 
   function init() {
     bindList()
+    bindAlerts()
     bindChrome()
     if (!boot?.token) {
       state.lastError = t('offlineTitle')

@@ -441,7 +441,7 @@ trace('fixtures built')
 /* -------------------------------------------------------------- core checks */
 
 equal('package name', JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).name, 'deskward')
-equal('package version', JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version, '0.1.0')
+equal('package version', JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version, '0.2.0')
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
 check('no runtime dependencies', !pkg.dependencies || Object.keys(pkg.dependencies).length === 0)
 equal('esm package', pkg.type, 'module')
@@ -981,7 +981,7 @@ equal('api state stats sources', apiState.stats.sources, hasSqlite ? 8 : 6)
 const healthResponse = await fetch(`${server.url}api/health`)
 equal('api health', healthResponse.status, 200)
 const health = await healthResponse.json()
-equal('api health version', health.version, '0.1.0')
+equal('api health version', health.version, '0.2.0')
 check('api health pid', health.pid === process.pid)
 
 const pageResponse = await fetch(server.url)
@@ -1148,7 +1148,7 @@ trace('engine extras done')
 
 const cliEnv = { ...process.env, DESKWARD_SCAN_HOME: HOME, DESKWARD_HOME: DATA }
 const versionRun = spawnSync(process.execPath, [BIN, '--version'], { encoding: 'utf8', env: cliEnv })
-equal('cli version', versionRun.stdout.trim(), '0.1.0')
+equal('cli version', versionRun.stdout.trim(), '0.2.0')
 const helpRun = spawnSync(process.execPath, [BIN, 'help'], { encoding: 'utf8', env: cliEnv })
 includes('cli help start', helpRun.stdout, 'deskward start')
 includes('cli help hooks', helpRun.stdout, 'deskward hooks status')
@@ -1248,7 +1248,7 @@ const capsuleHome = path.join(FIXTURE, 'capsule-home')
 const capsuleBuild = spawnSync('/bin/bash', [path.join(ROOT, 'helper', 'install-capsule.sh'), '--local', '--force'], {
   encoding: 'utf8',
   timeout: 120_000,
-  env: { ...process.env, DESKWARD_HOME: capsuleHome, DESKWARD_VERSION: '0.1.0', DESKWARD_CAPSULE_LOCAL: '1' },
+  env: { ...process.env, DESKWARD_HOME: capsuleHome, DESKWARD_VERSION: '0.2.0', DESKWARD_CAPSULE_LOCAL: '1' },
 })
 equal('capsule local build exit', capsuleBuild.status, 0)
 const capsuleBinary = path.join(capsuleHome, 'DeskwardCapsule')
@@ -1310,7 +1310,7 @@ includes('README links the capsule', readmeEn, 'assets/capsule.png')
 includes('README roadmap v0.3', readmeEn, 'Approval gatekeeper')
 check('CONTRIBUTING exists', fs.existsSync(path.join(ROOT, 'CONTRIBUTING.md')))
 const changelog = fs.readFileSync(path.join(ROOT, 'CHANGELOG.md'), 'utf8')
-includes('changelog version', changelog, '0.1.0')
+includes('changelog version', changelog, '0.2.0')
 for (const name of ['hero.png', 'capsule.png']) {
   const file = path.join(ROOT, 'assets', name)
   check(`asset exists: ${name}`, fs.existsSync(file))
@@ -1418,7 +1418,7 @@ for (const name of ['index.html', 'app.css', 'app.js']) {
 const html = fs.readFileSync(path.join(ROOT, 'web', 'index.html'), 'utf8')
 includes('html has boot marker', html, '/*__DESKWARD_BOOT__*/null')
 includes('html has nonce marker', html, '__DESKWARD_NONCE__')
-const rendered = serverModule.renderIndex(html, { token: 'a'.repeat(48), port: 17325, version: '0.1.0' })
+const rendered = serverModule.renderIndex(html, { token: 'a'.repeat(48), port: 17325, version: '0.2.0' })
 includes('render injects token', rendered.page, 'a'.repeat(48))
 check('render removes nonce marker', !rendered.page.includes('__DESKWARD_NONCE__'))
 check('render removes boot marker', !rendered.page.includes('/*__DESKWARD_BOOT__*/null'))

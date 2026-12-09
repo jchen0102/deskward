@@ -1,6 +1,6 @@
 {
   "name": "deskward",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": false,
   "type": "module",
   "description": "A local-first macOS desk radar and daemon for every coding agent: what is running, what waits on you, what finished.",
@@ -38,8 +38,8 @@
   "scripts": {
     "start": "node bin/deskward.mjs start",
     "status": "node bin/deskward.mjs status",
-    "test": "node test/probe.mjs",
-    "preflight": "node scripts/check-syntax.mjs && node scripts/check-swift.mjs && node test/probe.mjs",
+    "test": "node test/probe.mjs && node test/v02.mjs",
+    "preflight": "node scripts/check-syntax.mjs && node scripts/check-swift.mjs && node test/probe.mjs && node test/v02.mjs",
     "assets": "node scripts/make-assets.mjs"
   },
   "repository": {

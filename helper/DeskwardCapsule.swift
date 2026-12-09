@@ -15,6 +15,7 @@ import Foundation
 struct Snapshot: Decodable {
     struct Stats: Decodable {
         let total: Int?
+        let alerts: Int?
         let waiting: Int?
         let toReview: Int?
         let executing: Int?
@@ -30,6 +31,23 @@ struct Snapshot: Decodable {
         let tmuxPane: String?
     }
 
+    struct Alert: Decodable {
+        let id: String
+        let itemId: String?
+        let source: String?
+        let kind: String?
+        let severity: String?
+        let title: String?
+        let detail: String?
+        let minutes: Int?
+        let count: Int?
+        let tool: String?
+        let detectedAt: Double?
+        let since: Double?
+        let acked: Bool?
+        let ackedAt: Double?
+    }
+
     struct Item: Decodable {
         let id: String
         let title: String
@@ -43,6 +61,7 @@ struct Snapshot: Decodable {
         let waitingKind: String?
         let waitingCount: Int?
         let snoozed: Bool?
+        let alert: Alert?
         let jump: Jump?
     }
 
@@ -50,6 +69,7 @@ struct Snapshot: Decodable {
     let webUrl: String?
     let updatedAt: Double?
     let stats: Stats?
+    let alerts: [Alert]?
     let items: [Item]?
 }
 
@@ -83,6 +103,31 @@ struct CapsuleStrings {
     var offlineHint: String { language == .zh ? "工作台守护进程未运行" : "The deskward daemon is not running" }
     var updated: String { language == .zh ? "更新于" : "Updated" }
     var sourceCount: String { language == .zh ? "数据源" : "sources" }
+    var alerts: String { language == .zh ? "异常" : "Alerts" }
+    var alertSingular: String { language == .zh ? "异常" : "Alert" }
+    var dismiss: String { language == .zh ? "知道了" : "Dismiss" }
+    var ackedOngoing: String { language == .zh ? "异常持续 · 已知道" : "Ongoing · Dismissed" }
+
+    func alertTitle(_ alert: Snapshot.Alert) -> String {
+        if alert.kind == "stalled" {
+            let minutes = alert.minutes ?? 8
+            return language == .zh ? "\(minutes) 分钟无新活动" : "No activity for \(minutes)m"
+        }
+        if alert.kind == "looping" {
+            let count = alert.count ?? 3
+            return language == .zh ? "同一命令连续失败 \(count) 次" : "Same command failed \(count) times"
+        }
+        return alert.title ?? alerts
+    }
+
+    func alertDetail(_ alert: Snapshot.Alert) -> String {
+        let source = alert.source ?? ""
+        if alert.kind == "looping" {
+            return [source, alert.tool ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+        }
+        let minutes = alert.minutes ?? max(0, Int((Date().timeIntervalSince1970 * 1000 - (alert.since ?? 0)) / 60_000))
+        return language == .zh ? "\(source) · \(minutes) 分钟前" : "\(source) · \(minutes)m ago"
+    }
 }
 
 var capsuleStrings = CapsuleStrings(language: CapsuleLanguage.detected())
@@ -230,6 +275,7 @@ private func accent(_ name: String) -> NSColor {
     case "wait": return .systemRed
     case "review": return .systemOrange
     case "run": return .systemGreen
+    case "alert": return .systemOrange
     default: return .secondaryLabelColor
     }
 }
@@ -270,6 +316,9 @@ final class PillView: NSView {
         guard let snapshot, !offline, let stats = snapshot.stats else { return [] }
         var values: [(String, Int, String)] = []
         if let waiting = stats.waiting, waiting > 0 { values.append((capsuleStrings.waiting, waiting, "wait")) }
+        if let alerts = stats.alerts, alerts > 0 {
+            values.append((alerts == 1 ? capsuleStrings.alertSingular : capsuleStrings.alerts, alerts, "alert"))
+        }
         if let review = stats.toReview, review > 0 { values.append((capsuleStrings.review, review, "review")) }
         if let running = stats.executing, running > 0 { values.append((capsuleStrings.running, running, "run")) }
         return values
@@ -299,13 +348,14 @@ final class PillView: NSView {
                 .font: NSFont.systemFont(ofSize: 10.5),
                 .foregroundColor: NSColor.tertiaryLabelColor,
             ]))
+            let isAlert = value.kind == "alert"
             text.append(NSAttributedString(string: "\(value.count) ", attributes: [
                 .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
-                .foregroundColor: NSColor.labelColor,
+                .foregroundColor: isAlert ? accent("alert") : NSColor.labelColor,
             ]))
             text.append(NSAttributedString(string: value.label, attributes: [
                 .font: NSFont.systemFont(ofSize: 11.5),
-                .foregroundColor: NSColor.secondaryLabelColor,
+                .foregroundColor: isAlert ? accent("alert") : NSColor.secondaryLabelColor,
             ]))
         }
         return text
@@ -330,6 +380,8 @@ final class PillView: NSView {
             color = .tertiaryLabelColor
         } else if (snapshot?.stats?.waiting ?? 0) > 0 {
             color = accent("wait")
+        } else if (snapshot?.stats?.alerts ?? 0) > 0 {
+            color = accent("alert")
         } else if (snapshot?.stats?.toReview ?? 0) > 0 {
             color = accent("review")
         } else if (snapshot?.stats?.executing ?? 0) > 0 {
@@ -380,6 +432,7 @@ enum CardAction {
     case open(Snapshot.Item)
     case reviewAll
     case desk
+    case ackAlert(Snapshot.Alert)
 }
 
 private struct CardRow {
@@ -393,10 +446,12 @@ final class CardView: NSView {
     var snapshot: Snapshot?
     var offline = false
     var hiddenReviews = Set<String>()
+    var hiddenAlerts = Set<String>()
     var onAction: ((CardAction) -> Void)?
     var onHeight: (() -> Void)?
 
     private var rows: [CardRow] = []
+    private var alertRects: [(alert: Snapshot.Alert, rect: NSRect, ack: NSRect)] = []
     private var sectionRects: [(title: String, kind: String, total: Int, rect: NSRect)] = []
     private var allSeenRect: NSRect?
     private var deskRect: NSRect?
@@ -421,6 +476,10 @@ final class CardView: NSView {
         visibleItems.filter { $0.status == "running" }
     }
 
+    private var alertRows: [Snapshot.Alert] {
+        (snapshot?.alerts ?? []).filter { $0.acked != true && !hiddenAlerts.contains($0.id) }
+    }
+
     func preferredHeight(width: CGFloat) -> CGFloat {
         _ = layout(width: width)
         return contentHeight
@@ -429,6 +488,7 @@ final class CardView: NSView {
     @discardableResult
     private func layout(width: CGFloat) -> CGFloat {
         rows = []
+        alertRects = []
         sectionRects = []
         allSeenRect = nil
         deskRect = nil
@@ -438,26 +498,39 @@ final class CardView: NSView {
         if offline {
             y += 40
         } else {
-            let groups: [(String, [Snapshot.Item], String, CGFloat)] = [
-                (capsuleStrings.waiting, Array(waitingRows.prefix(3)), "wait", 42),
-                (capsuleStrings.review, Array(reviewRows.prefix(8)), "review", 42),
-                (capsuleStrings.running, Array(runningRows.prefix(4)), "run", 42),
-            ]
-            for group in groups where !group.1.isEmpty {
-                let total = group.2 == "wait" ? waitingRows.count : group.2 == "review" ? reviewRows.count : runningRows.count
-                sectionRects.append((group.0, group.2, total,
+            let appendItems: ((String, [Snapshot.Item], String, Int) -> Void) = { [self] title, items, kind, total in
+                guard !items.isEmpty else { return }
+                sectionRects.append((title, kind, total,
                                      NSRect(x: padding, y: y, width: width - padding * 2, height: 16)))
                 y += 20
-                for item in group.1 {
-                    let rect = NSRect(x: padding, y: y, width: width - padding * 2, height: group.3)
-                    let check = group.2 == "review"
+                for item in items {
+                    let rect = NSRect(x: padding, y: y, width: width - padding * 2, height: 42)
+                    let check = kind == "review"
                         ? NSRect(x: width - 42, y: y + 9, width: 24, height: 24)
                         : nil
-                    rows.append(CardRow(item: item, kind: group.2, rect: rect, checkRect: check))
-                    y += group.3
+                    rows.append(CardRow(item: item, kind: kind, rect: rect, checkRect: check))
+                    y += 42
                 }
             }
-            if waitingRows.isEmpty && reviewRows.isEmpty && runningRows.isEmpty {
+            appendItems(capsuleStrings.waiting, Array(waitingRows.prefix(3)), "wait", waitingRows.count)
+
+            let alerts = Array(alertRows.prefix(3))
+            if !alerts.isEmpty {
+                sectionRects.append((capsuleStrings.alerts, "alert", alertRows.count,
+                                     NSRect(x: padding, y: y, width: width - padding * 2, height: 16)))
+                y += 20
+                for alert in alerts {
+                    let rect = NSRect(x: padding, y: y, width: width - padding * 2, height: 42)
+                    let ack = NSRect(x: width - padding - 62, y: y + 9, width: 62, height: 24)
+                    alertRects.append((alert, rect, ack))
+                    y += 42
+                }
+            }
+
+            appendItems(capsuleStrings.review, Array(reviewRows.prefix(8)), "review", reviewRows.count)
+            appendItems(capsuleStrings.running, Array(runningRows.prefix(4)), "run", runningRows.count)
+
+            if waitingRows.isEmpty && alertRows.isEmpty && reviewRows.isEmpty && runningRows.isEmpty {
                 y += 34
             }
         }
@@ -504,11 +577,12 @@ final class CardView: NSView {
                 let titleWidth = row.checkRect == nil ? row.rect.width - 36 : row.rect.width - 66
                 drawText(item.title, in: NSRect(x: 28, y: row.rect.minY + 6, width: titleWidth, height: 18),
                           font: NSFont.systemFont(ofSize: 12.5, weight: .medium), color: .labelColor)
-                let subtitle = row.kind == "run"
-                    ? (item.summary ?? item.statusText ?? item.source ?? "")
-                    : (item.summary ?? item.statusText ?? item.source ?? "")
+                let baseSubtitle = item.summary ?? item.statusText ?? item.source ?? ""
+                let dismissed = row.kind != "alert" && item.alert?.acked == true
+                let subtitle = dismissed ? "\(capsuleStrings.ackedOngoing) · \(baseSubtitle)" : baseSubtitle
                 drawText(subtitle, in: NSRect(x: 28, y: row.rect.minY + 24, width: titleWidth, height: 15),
-                          font: NSFont.systemFont(ofSize: 10.5), color: .secondaryLabelColor)
+                          font: NSFont.systemFont(ofSize: 10.5),
+                          color: dismissed ? accent("alert") : .secondaryLabelColor)
                 if let check = row.checkRect {
                     let circle = NSBezierPath(ovalIn: check.insetBy(dx: 1, dy: 1))
                     subtleFillColor().setFill()
@@ -521,7 +595,26 @@ final class CardView: NSView {
                              color: .systemGreen, align: .center)
                 }
             }
-            if waitingRows.isEmpty && reviewRows.isEmpty && runningRows.isEmpty {
+            for entry in alertRects {
+                drawDot(NSRect(x: 15, y: entry.rect.minY + 10, width: 7, height: 7), color: accent("alert"))
+                drawText(capsuleStrings.alertTitle(entry.alert),
+                          in: NSRect(x: 28, y: entry.rect.minY + 6, width: entry.rect.width - 102, height: 18),
+                          font: NSFont.systemFont(ofSize: 12.5, weight: .medium), color: .labelColor)
+                drawText(capsuleStrings.alertDetail(entry.alert),
+                          in: NSRect(x: 28, y: entry.rect.minY + 24, width: entry.rect.width - 102, height: 15),
+                          font: NSFont.systemFont(ofSize: 10.5), color: .secondaryLabelColor)
+                let button = NSBezierPath(roundedRect: entry.ack, xRadius: 7, yRadius: 7)
+                subtleFillColor().setFill()
+                button.fill()
+                hairlineColor().setStroke()
+                button.lineWidth = 1
+                button.stroke()
+                drawText(capsuleStrings.dismiss,
+                          in: NSRect(x: entry.ack.minX + 6, y: entry.ack.minY + 5, width: entry.ack.width - 12, height: 15),
+                          font: NSFont.systemFont(ofSize: 10.5, weight: .medium),
+                          color: accent("alert"), align: .center)
+            }
+            if waitingRows.isEmpty && alertRows.isEmpty && reviewRows.isEmpty && runningRows.isEmpty {
                 drawText(capsuleStrings.empty, in: NSRect(x: 14, y: 58, width: width - 28, height: 18),
                           font: NSFont.systemFont(ofSize: 12), color: .secondaryLabelColor)
             }
@@ -563,6 +656,13 @@ final class CardView: NSView {
         let point = convert(event.locationInWindow, from: nil)
         if offline {
             if bounds.contains(point) { onAction?(.desk) }
+            return
+        }
+        for entry in alertRects where entry.ack.contains(point) {
+            hiddenAlerts.insert(entry.alert.id)
+            onAction?(.ackAlert(entry.alert))
+            needsDisplay = true
+            onHeight?()
             return
         }
         for row in rows {
@@ -778,6 +878,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             writeAction(["type": "review", "id": item.id])
         case .reviewAll:
             writeAction(["type": "review-all"])
+        case .ackAlert(let alert):
+            writeAction(["type": "ack-alert", "alertId": alert.id])
         case .open(let item):
             guard let jump = item.jump, let kind = jump.kind else {
                 openWorkbench()
@@ -871,7 +973,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 private func demoSnapshot() -> Snapshot {
     func item(_ id: String, _ title: String, _ summary: String, _ source: String,
               status: String = "idle", needsReview: Bool = false,
-              waiting: Bool = false, kind: String? = nil) -> Snapshot.Item {
+              waiting: Bool = false, kind: String? = nil,
+              alert: Snapshot.Alert? = nil) -> Snapshot.Item {
         Snapshot.Item(
             id: id,
             title: title,
@@ -885,9 +988,23 @@ private func demoSnapshot() -> Snapshot {
             waitingKind: kind,
             waitingCount: waiting ? 1 : nil,
             snoozed: false,
+            alert: alert,
             jump: Snapshot.Jump(kind: "url", app: nil, url: "https://example.com/deskward-demo", sessionId: nil, tmuxPane: nil)
         )
     }
+    let now = Date().timeIntervalSince1970 * 1000
+    let stalled = Snapshot.Alert(
+        id: "stalled:dsh:demo:6:demo", itemId: "dsh:demo:6", source: "DSH",
+        kind: "stalled", severity: "warn", title: "No activity",
+        detail: "No activity for 9m", minutes: 9, count: nil, tool: nil,
+        detectedAt: now - 60_000, since: now - 9 * 60_000, acked: false, ackedAt: nil
+    )
+    let ackedLoop = Snapshot.Alert(
+        id: "looping:codex:demo:4:demo", itemId: "codex:demo:4", source: "Codex",
+        kind: "looping", severity: "warn", title: "Repeated failure",
+        detail: "Same command failed 3 times", minutes: nil, count: 3, tool: "Bash",
+        detectedAt: now - 300_000, since: now - 400_000, acked: true, ackedAt: now - 200_000
+    )
     let items: [Snapshot.Item] = [
         item("dsh:demo:1", "Review the parser migration checklist",
              "Two unchecked items block the release candidate", "DSH", waiting: true, kind: "question"),
@@ -897,17 +1014,20 @@ private func demoSnapshot() -> Snapshot {
         item("dsh:demo:3", "Port settings drawer to the new shell",
              "All 41 component tests pass and the drawer is keyboard reachable", "DSH", needsReview: true),
         item("codex:demo:4", "Raise billing module coverage above 85%",
-             "Coverage report generated at 87.4% for the billing module", "Codex", needsReview: true),
+             "Coverage report generated at 87.4% for the billing module", "Codex", needsReview: true,
+             alert: ackedLoop),
         item("gemini:demo:5", "Parser bumped, changelog updated",
              "Tests green after the 2.17.0 dependency bump", "Gemini CLI", needsReview: true),
         item("dsh:demo:6", "Draft the release checklist",
-             "Validating the CI matrix and the release signing step", "DSH", status: "running"),
+             "Validating the CI matrix and the release signing step", "DSH", status: "running",
+             alert: stalled),
     ]
     return Snapshot(
         version: 1,
         webUrl: "http://127.0.0.1:17325/",
         updatedAt: Date().timeIntervalSince1970 * 1000 - 2_000,
-        stats: Snapshot.Stats(total: 6, waiting: 2, toReview: 3, executing: 1, sources: 4, sourcesTotal: 7),
+        stats: Snapshot.Stats(total: 6, alerts: 1, waiting: 2, toReview: 3, executing: 1, sources: 4, sourcesTotal: 7),
+        alerts: [stalled],
         items: items
     )
 }
